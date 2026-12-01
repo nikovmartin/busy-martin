@@ -21,7 +21,7 @@ html,body{margin:0;height:100%;background:#000;overflow:hidden;touch-action:none
 <canvas id="c"></canvas>
 <script>
 'use strict';
-var VERSION = '1.1';
+var VERSION = '1.2';
 
 /* ---------- constants ---------- */
 var COL = { WORK: '#4285F4', STUDY: '#33B679', OTHER: '#F4511E' };
@@ -571,7 +571,7 @@ function onTap(e) {
   var t = Date.now();
   unlockAudio(); requestWake(); ui.lastTouch = t;
   if (ui.screen === 'splash') { ui.screen = 'main'; return; }
-  if (blackout(t)) { ui.wakeUntil = t + 120000; return; }
+  if (blackout(t)) { ui.wakeUntil = t + 120000; fetchCal(); return; }
   var g = toGrid(e);
   for (var i = 0; i < ui.hits.length; i++) { var h = ui.hits[i]; if (g.x >= h.x0 && g.x <= h.x1 + 1 && g.y >= h.y0 && g.y <= h.y1 + 1) { h.act(); return; } }
   if (ui.screen !== 'main') return;
@@ -609,7 +609,7 @@ window.addEventListener('orientationchange', function () { setTimeout(resize, 20
 resize();
 setInterval(frameLoop, 100);
 fetchWx(); setInterval(fetchWx, 30 * 60000);
-fetchCal(); setInterval(fetchCal, 5 * 60000);
+fetchCal(); setInterval(function () { if (!blackout(Date.now())) fetchCal(); }, 2 * 60000);   /* every 2 min, paused while the night screen is dark */
 syncNow(); setInterval(syncNow, 10 * 60000);
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(function () {});
 </script>

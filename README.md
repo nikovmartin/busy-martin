@@ -11,3 +11,5 @@ The Apps Script URL and key are never stored in this repo. Each phone gets them 
 (`…/busy-martin/#u=<script url>&k=<key>&d=<device name>`) and keeps them on the device.
 
 Add `?fast` to the URL to run minutes as seconds for testing.
+
+When publishing a change, bump `VERSION` in `index.html` and the number in `version.txt` together: open apps reload themselves (only when no session is running) once they see the new number.

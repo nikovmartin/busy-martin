@@ -21,7 +21,7 @@ html,body{margin:0;height:100%;background:#000;overflow:hidden;touch-action:none
 <canvas id="c"></canvas>
 <script>
 'use strict';
-var VERSION = '1.2';
+var VERSION = '1.3';   /* keep in sync with version.txt */
 
 /* ---------- constants ---------- */
 var COL = { WORK: '#4285F4', STUDY: '#33B679', OTHER: '#F4511E' };
@@ -63,7 +63,7 @@ var cal = { events: [], ok: false, at: 0 };
 var sync = { status: cfg ? 'idle' : 'off', busy: false, last: 0 };
 var lastErr = { cal: '', sync: '' };
 function errText(e) { return String((e && (e.message || e.name)) || e || 'ERROR').slice(0, 60); }
-var ui = { screen: 'splash', histPage: 0, wakeUntil: 0, lastTouch: Date.now(), preKey: load('bm_prekey', ''), hits: [], tk: '', tks: 0 };
+var ui = { screen: (Date.now() - Number(load('bm_autoreload', 0)) < 60000) ? 'main' : 'splash', histPage: 0, wakeUntil: 0, lastTouch: Date.now(), preKey: load('bm_prekey', ''), hits: [], tk: '', tks: 0 };
 function persist() { save('bm_state', st); }
 
 /* ---------- pixel font (5 rows, variable width) ---------- */
@@ -605,12 +605,26 @@ window.addEventListener('online', function () { syncNow(); fetchCal(); fetchWx()
 window.addEventListener('resize', resize);
 window.addEventListener('orientationchange', function () { setTimeout(resize, 200); });
 
+/* ---------- self-update: reload quietly when a new version is published and no session is running ---------- */
+function checkUpdate() {
+  if (st.phase !== 'idle' || ui.screen === 'history') return;
+  fetch('version.txt?_=' + Date.now(), { cache: 'no-store' }).then(function (r) { return r.ok ? r.text() : ''; }).then(function (v) {
+    v = (v || '').trim();
+    if (v && /^[0-9.]+$/.test(v) && v !== VERSION && st.phase === 'idle' && ui.screen !== 'history') {
+      save('bm_autoreload', Date.now());
+      location.reload();
+    }
+  }).catch(function () {});
+}
+
 /* ---------- start ---------- */
 resize();
 setInterval(frameLoop, 100);
 fetchWx(); setInterval(fetchWx, 30 * 60000);
 fetchCal(); setInterval(function () { if (!blackout(Date.now())) fetchCal(); }, 2 * 60000);   /* every 2 min, paused while the night screen is dark */
 syncNow(); setInterval(syncNow, 10 * 60000);
+setTimeout(checkUpdate, 15000); setInterval(checkUpdate, 30 * 60000);
+save('bm_autoreload', 0);
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(function () {});
 </script>
 </body>

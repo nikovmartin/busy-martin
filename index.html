@@ -21,7 +21,7 @@ html,body{margin:0;height:100%;background:#000;overflow:hidden;touch-action:none
 <canvas id="c"></canvas>
 <script>
 'use strict';
-var VERSION = '1.3';   /* keep in sync with version.txt */
+var VERSION = '1.4';   /* keep in sync with version.txt */
 
 /* ---------- constants ---------- */
 var COL = { WORK: '#4285F4', STUDY: '#33B679', OTHER: '#F4511E' };
@@ -63,7 +63,7 @@ var cal = { events: [], ok: false, at: 0 };
 var sync = { status: cfg ? 'idle' : 'off', busy: false, last: 0 };
 var lastErr = { cal: '', sync: '' };
 function errText(e) { return String((e && (e.message || e.name)) || e || 'ERROR').slice(0, 60); }
-var ui = { screen: (Date.now() - Number(load('bm_autoreload', 0)) < 60000) ? 'main' : 'splash', histPage: 0, wakeUntil: 0, lastTouch: Date.now(), preKey: load('bm_prekey', ''), hits: [], tk: '', tks: 0 };
+var ui = { presetLock: load('bm_plock', ''), sugKey: '', screen: (Date.now() - Number(load('bm_autoreload', 0)) < 60000) ? 'main' : 'splash', histPage: 0, wakeUntil: 0, lastTouch: Date.now(), preKey: load('bm_prekey', ''), hits: [], tk: '', tks: 0 };
 function persist() { save('bm_state', st); }
 
 /* ---------- pixel font (5 rows, variable width) ---------- */
@@ -278,6 +278,19 @@ function calView(t) {
   grp = grp.slice().sort(function (a, b) { return ((b.category ? 1 : 0) - (a.category ? 1 : 0)) || (b.s - a.s); });
   return { now: now, grp: grp };
 }
+/* preset suggestion: during an event -> time left in it; between events -> free time until the next one (today only) */
+function suggestPreset(t) {
+  var evs = cal.events.filter(function (e) { return e.e > t; });
+  if (!evs.length) return null;
+  var v = calView(t), mins, key;
+  if (v.now) { var ev = v.grp[0]; mins = (ev.e - t) / 60000; key = 'now|' + ev.s + '|' + ev.title; }
+  else {
+    var first = v.grp[0].s;
+    if (ymd(new Date(first)) !== ymd(new Date(t))) return null;
+    mins = (first - t) / 60000; key = 'free|' + first;
+  }
+  return { preset: mins >= 50 ? 1 : 0, key: key };
+}
 function calLive(t) { return cfg && cal.ok && t - cal.at < 20 * 60000; }
 
 /* ---------- audio ---------- */
@@ -338,6 +351,9 @@ function tick(t) {
       var key = v.grp[0].s + '|' + v.grp[0].title;
       if (key !== ui.preKey) { ui.preKey = key; save('bm_prekey', key); st.cat = v.grp[0].category; persist(); }
     }
+    var sp = suggestPreset(t);
+    ui.sugKey = sp ? sp.key : '';
+    if (sp && sp.key !== ui.presetLock && st.preset !== sp.preset) { st.preset = sp.preset; persist(); }
   }
 }
 
@@ -582,7 +598,7 @@ function onSwipe(dir) {
   ui.lastTouch = Date.now();
   if (ui.screen === 'history') { if (dir === 'left' || dir === 'right') ui.histPage = 1 - ui.histPage; return; }
   if (ui.screen !== 'main' || st.phase !== 'idle') return;
-  if (dir === 'left' || dir === 'right') st.preset = 1 - st.preset;
+  if (dir === 'left' || dir === 'right') { st.preset = 1 - st.preset; if (ui.sugKey) { ui.presetLock = ui.sugKey; save('bm_plock', ui.sugKey); } }
   else { var i = CATS.indexOf(st.cat); st.cat = CATS[(i + (dir === 'up' ? 1 : CATS.length - 1)) % CATS.length]; }
   persist();
 }

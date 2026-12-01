@@ -21,7 +21,7 @@ html,body{margin:0;height:100%;background:#000;overflow:hidden;touch-action:none
 <canvas id="c"></canvas>
 <script>
 'use strict';
-var VERSION = '1.0';
+var VERSION = '1.1';
 
 /* ---------- constants ---------- */
 var COL = { WORK: '#4285F4', STUDY: '#33B679', OTHER: '#F4511E' };
@@ -61,6 +61,8 @@ var pending = load('bm_pending', []);
 var wx = load('bm_wx', null);
 var cal = { events: [], ok: false, at: 0 };
 var sync = { status: cfg ? 'idle' : 'off', busy: false, last: 0 };
+var lastErr = { cal: '', sync: '' };
+function errText(e) { return String((e && (e.message || e.name)) || e || 'ERROR').slice(0, 60); }
 var ui = { screen: 'splash', histPage: 0, wakeUntil: 0, lastTouch: Date.now(), preKey: load('bm_prekey', ''), hits: [], tk: '', tks: 0 };
 function persist() { save('bm_state', st); }
 
@@ -236,7 +238,7 @@ function syncNow() {
     save('bm_pending', pending); save('bm_sessions', sessions);
     sync.status = pending.length ? 'pending' : 'ok'; sync.last = Date.now(); sync.busy = false;
     if (pending.length && batch.length) setTimeout(syncNow, 500);
-  }).catch(function () { sync.status = 'err'; sync.busy = false; });
+  }).catch(function (e) { lastErr.sync = errText(e); sync.status = 'err'; sync.busy = false; });
 }
 
 /* ---------- weather ---------- */
@@ -262,7 +264,7 @@ function fetchCal() {
       events: (j.events || []).map(function (e) { return { title: cleanTitle(e.title), s: Date.parse(e.start), e: Date.parse(e.end), category: e.category || null }; })
         .filter(function (e) { return !isNaN(e.s) && !isNaN(e.e); })
     };
-  }).catch(function () { cal.ok = false; setTimeout(fetchCal, 60000); });
+  }).catch(function (e) { lastErr.cal = errText(e); cal.ok = false; setTimeout(fetchCal, 30000); });
 }
 function calView(t) {
   var evs = cal.events.filter(function (e) { return e.e > t; });
@@ -401,7 +403,13 @@ function histIcon(x, y) {
 }
 function calPanel(x0, x1, yL, yT, yK, t) {
   if (!cfg) { text('NO LINK', x0, yL, DIM); return; }
-  if (!calLive(t)) { text('OFFLINE', x0, yL, AMBER); return; }
+  if (!calLive(t)) {
+    text('OFFLINE', x0, yL, AMBER);
+    var msg = cleanTitle(lastErr.cal || 'CONNECTING');
+    var mw = textW(msg), sp2 = mw + 10, o2 = mw <= x1 - x0 + 1 ? 0 : Math.floor(t / 90) % sp2;
+    text(msg, x0 - o2, yK, DIM, 1, [x0, x1]); if (o2) text(msg, x0 - o2 + sp2, yK, DIM, 1, [x0, x1]);
+    return;
+  }
   var v = calView(t);
   if (!v) { text('FREE', x0, yL, WHITE); return; }
   var i = Math.floor(t / 4000) % v.grp.length, ev = v.grp[i], c = ev.category ? COL[ev.category] : WHITE;

@@ -1,0 +1,609 @@
+<!DOCTYPE html>
+<html lang="bg">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Busy Martin">
+<meta name="theme-color" content="#000000">
+<link rel="apple-touch-icon" href="icon-180.png">
+<title>Busy Martin</title>
+<style>
+html,body{margin:0;height:100%;background:#000;overflow:hidden;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
+#c{position:fixed;left:0;top:0;display:block}
+#sa{position:fixed;top:env(safe-area-inset-top);left:env(safe-area-inset-left);right:env(safe-area-inset-right);bottom:env(safe-area-inset-bottom);pointer-events:none}
+</style>
+</head>
+<body>
+<div id="sa"></div>
+<canvas id="c"></canvas>
+<script>
+'use strict';
+var VERSION = '1.0';
+
+/* ---------- constants ---------- */
+var COL = { WORK: '#4285F4', STUDY: '#33B679', OTHER: '#F4511E' };
+var CATS = ['WORK', 'STUDY', 'OTHER'];
+var PRESETS = [
+  { id: '25+5', label: '25/5', focus: 25, brk: 5, credit: 0.5 },
+  { id: '50+10', label: '50/10', focus: 50, brk: 10, credit: 1 }
+];
+var WHITE = '#e8e8e8', DIM = '#5a5a5a', DIM2 = '#262626', AMBER = '#F6BF26', RED = '#E53935', OFFDOT = '#141414';
+var FAST = /[?&]fast/.test(location.search);           // test mode: minutes run as seconds
+var MIN = FAST ? 1000 : 60000;
+var NIGHT_FROM = 22, NIGHT_TO = 9;
+var SOFIA = { lat: 42.6977, lon: 23.3219 };
+
+/* ---------- storage ---------- */
+function load(k, d) { try { var v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } }
+function save(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+
+/* setup link: #u=<script url>&k=<key>&d=<device name> */
+var cfg = load('bm_cfg', null);
+(function () {
+  try {
+    var h = new URLSearchParams(location.hash.replace(/^#/, ''));
+    if (h.get('u') && h.get('k')) {
+      cfg = { u: h.get('u'), k: h.get('k'), d: (h.get('d') || (cfg && cfg.d) || 'phone').toLowerCase() };
+      save('bm_cfg', cfg);
+    }
+  } catch (e) {}
+})();
+var devId = load('bm_dev', null);
+if (!devId) { devId = Math.random().toString(36).slice(2, 7); save('bm_dev', devId); }
+function deviceName() { return (cfg && cfg.d) || ('phone-' + devId); }
+
+var st = load('bm_state', null) || { phase: 'idle', cat: 'WORK', preset: 0 };
+var sessions = load('bm_sessions', []);
+var pending = load('bm_pending', []);
+var wx = load('bm_wx', null);
+var cal = { events: [], ok: false, at: 0 };
+var sync = { status: cfg ? 'idle' : 'off', busy: false, last: 0 };
+var ui = { screen: 'splash', histPage: 0, wakeUntil: 0, lastTouch: Date.now(), preKey: load('bm_prekey', ''), hits: [], tk: '', tks: 0 };
+function persist() { save('bm_state', st); }
+
+/* ---------- pixel font (5 rows, variable width) ---------- */
+var FONT = {
+  ' ': ['..', '..', '..', '..', '..'],
+  'A': ['.#.', '#.#', '###', '#.#', '#.#'], 'B': ['##.', '#.#', '##.', '#.#', '##.'], 'C': ['.##', '#..', '#..', '#..', '.##'],
+  'D': ['##.', '#.#', '#.#', '#.#', '##.'], 'E': ['###', '#..', '##.', '#..', '###'], 'F': ['###', '#..', '##.', '#..', '#..'],
+  'G': ['.##', '#..', '#.#', '#.#', '.##'], 'H': ['#.#', '#.#', '###', '#.#', '#.#'], 'I': ['###', '.#.', '.#.', '.#.', '###'],
+  'J': ['..#', '..#', '..#', '#.#', '.#.'], 'K': ['#.#', '#.#', '##.', '#.#', '#.#'], 'L': ['#..', '#..', '#..', '#..', '###'],
+  'M': ['#...#', '##.##', '#.#.#', '#...#', '#...#'], 'N': ['#..#', '##.#', '#.##', '#..#', '#..#'], 'O': ['.#.', '#.#', '#.#', '#.#', '.#.'],
+  'P': ['##.', '#.#', '##.', '#..', '#..'], 'Q': ['.#.', '#.#', '#.#', '##.', '.##'], 'R': ['##.', '#.#', '##.', '#.#', '#.#'],
+  'S': ['.##', '#..', '.#.', '..#', '##.'], 'T': ['###', '.#.', '.#.', '.#.', '.#.'], 'U': ['#.#', '#.#', '#.#', '#.#', '###'],
+  'V': ['#.#', '#.#', '#.#', '#.#', '.#.'], 'W': ['#...#', '#...#', '#.#.#', '##.##', '#...#'], 'X': ['#.#', '#.#', '.#.', '#.#', '#.#'],
+  'Y': ['#.#', '#.#', '.#.', '.#.', '.#.'], 'Z': ['###', '..#', '.#.', '#..', '###'],
+  '0': ['###', '#.#', '#.#', '#.#', '###'], '1': ['.#.', '##.', '.#.', '.#.', '###'], '2': ['###', '..#', '###', '#..', '###'],
+  '3': ['###', '..#', '###', '..#', '###'], '4': ['#.#', '#.#', '###', '..#', '..#'], '5': ['###', '#..', '###', '..#', '###'],
+  '6': ['###', '#..', '###', '#.#', '###'], '7': ['###', '..#', '..#', '..#', '..#'], '8': ['###', '#.#', '###', '#.#', '###'],
+  '9': ['###', '#.#', '###', '..#', '###'],
+  'Б': ['###', '#..', '##.', '#.#', '##.'], 'Г': ['###', '#..', '#..', '#..', '#..'], 'Д': ['.##.', '.#.#', '.#.#', '####', '#..#'],
+  'Ж': ['#.#.#', '#.#.#', '.###.', '#.#.#', '#.#.#'], 'З': ['##.', '..#', '.#.', '..#', '##.'], 'И': ['#..#', '#.##', '##.#', '#..#', '#..#'],
+  'Й': ['.##.', '#..#', '#.##', '##.#', '#..#'], 'Л': ['.##', '#.#', '#.#', '#.#', '#.#'], 'П': ['###', '#.#', '#.#', '#.#', '#.#'],
+  'У': ['#.#', '#.#', '.##', '..#', '##.'], 'Ф': ['.#.', '###', '#.#', '###', '.#.'], 'Ц': ['#.#.', '#.#.', '#.#.', '####', '...#'],
+  'Ч': ['#.#', '#.#', '.##', '..#', '..#'], 'Ш': ['#.#.#', '#.#.#', '#.#.#', '#.#.#', '#####'], 'Щ': ['#.#.#.', '#.#.#.', '#.#.#.', '######', '.....#'],
+  'Ъ': ['##..', '.#..', '.##.', '.#.#', '.##.'], 'Ь': ['#..', '#..', '##.', '#.#', '##.'], 'Ю': ['#..#.', '#.#.#', '###.#', '#.#.#', '#..#.'],
+  'Я': ['.##', '#.#', '.##', '#.#', '#.#'], 'Ы': ['#...#', '#...#', '##..#', '#.#.#', '##..#'], 'Э': ['##.', '..#', '.##', '..#', '##.'],
+  ':': ['.', '#', '.', '#', '.'], '.': ['.', '.', '.', '.', '#'], ',': ['.', '.', '.', '#', '#'], '-': ['...', '...', '###', '...', '...'],
+  '+': ['...', '.#.', '###', '.#.', '...'], '/': ['..#', '..#', '.#.', '#..', '#..'], "'": ['#', '#', '.', '.', '.'], '!': ['#', '#', '#', '.', '#'],
+  '?': ['##.', '..#', '.#.', '...', '.#.'], '(': ['.#', '#.', '#.', '#.', '.#'], ')': ['#.', '.#', '.#', '.#', '#.'], '°': ['###', '#.#', '###', '...', '...'],
+  '%': ['#.#', '..#', '.#.', '#..', '#.#'], '"': ['#.#', '#.#', '...', '...', '...'], '&': ['.#.', '#.#', '.#.', '#.#', '.##'],
+  '=': ['...', '###', '...', '###', '...'], '<': ['..#', '.#.', '#..', '.#.', '..#'], '>': ['#..', '.#.', '..#', '.#.', '#..'],
+  '_': ['...', '...', '...', '...', '###'], '*': ['...', '#.#', '.#.', '#.#', '...'], '|': ['#', '#', '#', '#', '#'],
+  '#': ['.#.#.', '#####', '.#.#.', '#####', '.#.#.'], '@': ['.##.', '#..#', '#.##', '#...', '.###'], '[': ['##', '#.', '#.', '#.', '##'], ']': ['##', '.#', '.#', '.#', '##']
+};
+var ALIAS = { 'А': 'A', 'В': 'B', 'Е': 'E', 'К': 'K', 'М': 'M', 'Н': 'H', 'О': 'O', 'Р': 'P', 'С': 'C', 'Т': 'T', 'Х': 'X', 'Ё': 'E', 'Ѝ': 'И',
+  '–': '-', '—': '-', '„': '"', '“': '"', '”': '"', '’': "'", '‘': "'", '№': '#', '…': '.', '·': '.', '•': '.' };
+function glyph(ch) {
+  if (FONT[ch]) return FONT[ch];
+  if (ALIAS[ch]) return FONT[ALIAS[ch]];
+  var base = ch.normalize ? ch.normalize('NFD')[0] : ch;
+  if (FONT[base]) return FONT[base];
+  if (ALIAS[base]) return FONT[ALIAS[base]];
+  return FONT['?'];
+}
+function textW(s, k, sp) { k = k || 1; sp = sp === undefined ? k : sp; var w = 0; for (var ch of s) w += glyph(ch)[0].length * k + sp; return w ? w - sp : 0; }
+
+/* ---------- grid ---------- */
+var G = { w: 96, h: 40 }, grid = [];
+function px(x, y, c, clip) {
+  if (clip && (x < clip[0] || x > clip[1])) return;
+  if (x >= 0 && y >= 0 && x < G.w && y < G.h) grid[y * G.w + x] = c;
+}
+function text(s, x, y, c, k, clip, sp) {
+  k = k || 1; sp = sp === undefined ? k : sp;
+  for (var ch of s) {
+    var g = glyph(ch);
+    for (var r = 0; r < 5; r++) for (var q = 0; q < g[r].length; q++)
+      if (g[r][q] === '#') for (var a = 0; a < k; a++) for (var b = 0; b < k; b++) px(x + q * k + b, y + r * k + a, c, clip);
+    x += g[0].length * k + sp;
+  }
+  return x;
+}
+function textR(s, xr, y, c, k) { return text(s, xr - textW(s, k) + 1, y, c, k); }
+function textC(s, x0, x1, y, c, k, sp) { return text(s, Math.round((x0 + x1 + 1 - textW(s, k, sp)) / 2), y, c, k, null, sp); }
+function hline(x0, x1, y, c) { for (var x = x0; x <= x1; x++) px(x, y, c); }
+function vline(x, y0, y1, c) { for (var y = y0; y <= y1; y++) px(x, y, c); }
+function bitmap(rows, x, y, pal) { for (var r = 0; r < rows.length; r++) for (var q = 0; q < rows[r].length; q++) { var c = pal[rows[r][q]]; if (c) px(x + q, y + r, c); } }
+
+/* ---------- sprites (8x8) ---------- */
+var SPR = {
+  WORK: [
+    ['..hh....', '..hh....', '.bbbb...', 'b.bb.ll.', '..bbbll.', '..bb.lll', '..b.b.d.', '.bb.bbd.'],
+    ['..hh....', '..hh....', '.bbbb...', 'b.bb.ll.', '..bb.bl.', '..bbblll', '..b.b.d.', '.bb.bbd.']],
+  STUDY: [
+    ['...hh...', '...hh...', '..bbbb..', '.yyyyyy.', '.ywyywy.', '..bbbb..', '..b..b..', '.bb..bb.'],
+    ['...hh...', '...hh...', '..bbbb..', '.yyyyyy.', '.yywwyy.', '..bbbb..', '..b..b..', '.bb..bb.']],
+  OTHER: [
+    ['..hh....', '..hh....', '.bbbb...', 'b.bbb...', '..bb.d..', '..bb..d.', '..b.b.d.', '.bb.bwww'],
+    ['..hh....', '..hh....', '.bbbb...', 'b.bbb...', '..bb.d..', '..bb.d..', '..b.bd..', '.bb.www.']],
+  BREAK: [
+    ['..s..s..', '...s..s.', '........', '.kkkkkk.', '.cccccc#', '.cccccc#', '..cccc..', 'dddddddd'],
+    ['...s..s.', '..s..s..', '........', '.kkkkkk.', '.cccccc#', '.cccccc#', '..cccc..', 'dddddddd']]
+};
+function drawSprite(name, x, y, color, frame) {
+  bitmap(SPR[name][frame], x, y, { h: '#f2b48c', b: color, l: '#9a9a9a', d: '#6a6a6a', w: WHITE, y: AMBER, s: '#777777', c: WHITE, k: '#8d5524', '#': WHITE });
+}
+
+/* ---------- weather icons (5x5) ---------- */
+var WXI = {
+  sun: ['#.#.#', '.###.', '#####', '.###.', '#.#.#'],
+  moon: ['.###.', '##...', '#....', '##...', '.###.'],
+  partly: ['s.s..', '.ss..', 'sccc.', 'ccccc', '.....'],
+  cloud: ['.....', '.cc..', 'cccc.', 'ccccc', '.....'],
+  rain: ['.cc..', 'cccc.', 'ccccc', '.r.r.', 'r.r..'],
+  snow: ['.cc..', 'cccc.', 'ccccc', 'w.w.w', '.w.w.'],
+  fog: ['ccccc', '.....', 'ccccc', '.....', 'ccccc'],
+  storm: ['.cc..', 'cccc.', 'ccccc', '..y..', '.y...']
+};
+function wxIcon(code, day) {
+  if (code <= 1) return day ? 'sun' : 'moon';
+  if (code === 2) return day ? 'partly' : 'cloud';
+  if (code === 3) return 'cloud';
+  if (code === 45 || code === 48) return 'fog';
+  if ((code >= 51 && code <= 67) || (code >= 80 && code <= 82)) return 'rain';
+  if ((code >= 71 && code <= 77) || code === 85 || code === 86) return 'snow';
+  if (code >= 95) return 'storm';
+  return 'cloud';
+}
+function drawWeather(x, y, t) {
+  if (!wx || t - wx.at > 60 * 60000) { text('--°C', x + 7, y, DIM); return; }
+  var name = wxIcon(wx.c, wx.d);
+  var pal = { '#': name === 'moon' ? '#cfd8dc' : AMBER, s: AMBER, c: '#b0bec5', r: '#4fc3f7', w: WHITE, y: AMBER };
+  if (name === 'cloud' || name === 'fog') pal['#'] = '#b0bec5';
+  bitmap(WXI[name], x, y, pal);
+  text(wx.t + '°C', x + 7, y, WHITE);
+}
+
+/* ---------- helpers ---------- */
+function p2(n) { return (n < 10 ? '0' : '') + n; }
+function ymd(d) { return d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()); }
+function hm(ms) { var d = new Date(ms); return p2(d.getHours()) + ':' + p2(d.getMinutes()); }
+function mmss(ms) { var s = Math.max(0, Math.ceil(ms / 1000)); return p2(Math.floor(s / 60)) + ':' + p2(s % 60); }
+function fmtC(n) { if (!n) return '0'; if (n === Math.floor(n)) return String(n); return n < 1 ? '.5' : n.toFixed(1); }
+function fmtH(min) { var h = Math.floor(min / 60), m = Math.round(min % 60); return h ? h + 'H' + (m ? p2(m) : '') : m + 'M'; }
+function isNight(t) { var h = new Date(t).getHours(); return h >= NIGHT_FROM || h < NIGHT_TO; }
+function preset() { return PRESETS[st.preset] || PRESETS[0]; }
+
+/* ---------- sessions & stats ---------- */
+function norm(s) {
+  var o = {
+    id: String(s.id), category: CATS.indexOf(s.category) >= 0 ? s.category : 'OTHER', preset: String(s.preset || ''),
+    minutes: Number(s.minutes) || 0, credit: Number(String(s.credit).replace(',', '.')) || 0,
+    startedAt: String(s.startedAt || ''), endedAt: String(s.endedAt || ''), localDate: String(s.localDate || ''), tz: s.tz || '', device: s.device || ''
+  };
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(o.localDate)) { var d = new Date(o.startedAt); if (!isNaN(d)) o.localDate = ymd(d); }
+  return o;
+}
+function agg(test) {
+  var r = { WORK: 0, STUDY: 0, OTHER: 0, total: 0, min: 0 };
+  sessions.forEach(function (s) { if (test(s.localDate)) { r[s.category] += s.credit; r.total += s.credit; r.min += s.minutes; } });
+  return r;
+}
+function dayAgg(key) { return agg(function (d) { return d === key; }); }
+function weekKeys(offsetWeeks) {
+  var d = new Date(); d.setHours(12, 0, 0, 0);
+  d.setDate(d.getDate() - ((d.getDay() + 6) % 7) - 7 * offsetWeeks);
+  var out = []; for (var i = 0; i < 7; i++) { out.push(ymd(d)); d.setDate(d.getDate() + 1); } return out;
+}
+function monthInfo(offset) {
+  var d = new Date(); d.setDate(1); d.setHours(12, 0, 0, 0); d.setMonth(d.getMonth() - offset);
+  var y = d.getFullYear(), m = d.getMonth(), days = new Date(y, m + 1, 0).getDate();
+  return { prefix: y + '-' + p2(m + 1), days: days, name: ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'][m] };
+}
+
+/* ---------- sync with Google Sheet ---------- */
+function api(action, extra) {
+  var url = cfg.u + '?key=' + encodeURIComponent(cfg.k) + '&action=' + action + (extra || '') + '&_=' + Date.now();
+  return fetch(url, { cache: 'no-store', redirect: 'follow' }).then(function (r) { return r.json(); }).then(function (j) {
+    if (!j || !j.ok) throw new Error((j && j.error) || 'bad response'); return j;
+  });
+}
+function syncNow() {
+  if (!cfg) { sync.status = 'off'; return; }
+  if (sync.busy) return;
+  sync.busy = true;
+  var batch = pending.slice(0, 15);
+  var p = batch.length ? api('add', '&data=' + encodeURIComponent(JSON.stringify(batch))) : api('sessions');
+  p.then(function (j) {
+    var server = (j.sessions || []).map(norm);
+    var ids = {}; server.forEach(function (s) { ids[s.id] = 1; });
+    pending = pending.filter(function (s) { return !ids[s.id]; });
+    sessions = server.concat(pending);
+    save('bm_pending', pending); save('bm_sessions', sessions);
+    sync.status = pending.length ? 'pending' : 'ok'; sync.last = Date.now(); sync.busy = false;
+    if (pending.length && batch.length) setTimeout(syncNow, 500);
+  }).catch(function () { sync.status = 'err'; sync.busy = false; });
+}
+
+/* ---------- weather ---------- */
+function fetchWx() {
+  fetch('https://api.open-meteo.com/v1/forecast?latitude=' + SOFIA.lat + '&longitude=' + SOFIA.lon +
+    '&current=temperature_2m,weather_code,is_day&timezone=Europe%2FSofia', { cache: 'no-store' })
+    .then(function (r) { return r.json(); })
+    .then(function (j) { wx = { t: Math.round(j.current.temperature_2m), c: j.current.weather_code, d: j.current.is_day, at: Date.now() }; save('bm_wx', wx); })
+    .catch(function () {});
+}
+
+/* ---------- calendar ---------- */
+function cleanTitle(s) {
+  s = String(s || '');
+  try { s = s.replace(/\p{Extended_Pictographic}/gu, ''); } catch (e) {}
+  return s.replace(/[️‍]/g, '').replace(/\s+/g, ' ').trim().toUpperCase() || '(NO TITLE)';
+}
+function fetchCal() {
+  if (!cfg) return;
+  api('calendar').then(function (j) {
+    cal = {
+      ok: true, at: Date.now(),
+      events: (j.events || []).map(function (e) { return { title: cleanTitle(e.title), s: Date.parse(e.start), e: Date.parse(e.end), category: e.category || null }; })
+        .filter(function (e) { return !isNaN(e.s) && !isNaN(e.e); })
+    };
+  }).catch(function () { cal.ok = false; setTimeout(fetchCal, 60000); });
+}
+function calView(t) {
+  var evs = cal.events.filter(function (e) { return e.e > t; });
+  var cur = evs.filter(function (e) { return e.s <= t; }), grp, now = true;
+  if (cur.length) grp = cur;
+  else {
+    if (!evs.length) return null;
+    var first = Math.min.apply(null, evs.map(function (e) { return e.s; }));
+    grp = evs.filter(function (e) { return e.s === first; }); now = false;
+  }
+  grp = grp.slice().sort(function (a, b) { return ((b.category ? 1 : 0) - (a.category ? 1 : 0)) || (b.s - a.s); });
+  return { now: now, grp: grp };
+}
+function calLive(t) { return cfg && cal.ok && t - cal.at < 20 * 60000; }
+
+/* ---------- audio ---------- */
+var actx = null;
+function unlockAudio() {
+  try {
+    if (!actx) { var AC = window.AudioContext || window.webkitAudioContext; if (AC) actx = new AC(); }
+    if (actx && actx.state !== 'running') actx.resume();
+    if (actx && !ui.primed) { var b = actx.createBuffer(1, 1, 22050), s = actx.createBufferSource(); s.buffer = b; s.connect(actx.destination); s.start(0); ui.primed = true; }
+  } catch (e) {}
+}
+function chime() {
+  if (!actx) return;
+  try {
+    if (actx.state !== 'running') actx.resume();
+    var t0 = actx.currentTime + 0.05, notes = [523.25, 659.25, 783.99, 1046.5, 0, 523.25, 659.25, 783.99, 1046.5];
+    notes.forEach(function (f, i) {
+      if (!f) return;
+      var o = actx.createOscillator(), g = actx.createGain(), at = t0 + i * 0.12;
+      o.type = 'square'; o.frequency.value = f;
+      g.gain.setValueAtTime(0.0001, at); g.gain.exponentialRampToValueAtTime(0.16, at + 0.01); g.gain.exponentialRampToValueAtTime(0.0001, at + 0.2);
+      o.connect(g); g.connect(actx.destination); o.start(at); o.stop(at + 0.24);
+    });
+  } catch (e) {}
+}
+
+/* ---------- screen wake ---------- */
+var wl = null;
+function requestWake() {
+  try { if ('wakeLock' in navigator && !wl) navigator.wakeLock.request('screen').then(function (l) { wl = l; l.addEventListener('release', function () { wl = null; }); }).catch(function () {}); } catch (e) {}
+}
+
+/* ---------- timer actions ---------- */
+function startFocus() { var t = Date.now(); st = { phase: 'focus', cat: st.cat, preset: st.preset, startedAt: t, endAt: t + preset().focus * MIN }; persist(); }
+function pause() { var t = Date.now(); st.remaining = Math.max(0, st.endAt - t); st.pausedAt = t; st.phase = st.phase === 'focus' ? 'focusPaused' : 'breakPaused'; persist(); }
+function resume() { st.endAt = Date.now() + st.remaining; st.phase = st.phase === 'focusPaused' ? 'focus' : 'break'; persist(); }
+function toIdle() { st = { phase: 'idle', cat: st.cat, preset: st.preset }; persist(); }
+function countIt() {
+  var P = preset();
+  var s = norm({
+    id: deviceName() + '-' + st.startedAt, category: st.cat, preset: P.id, minutes: P.focus, credit: P.credit,
+    startedAt: new Date(st.startedAt).toISOString(), endedAt: new Date(st.endedAt).toISOString(), localDate: ymd(new Date(st.startedAt)),
+    tz: (Intl.DateTimeFormat().resolvedOptions().timeZone || ''), device: deviceName()
+  });
+  pending.push(s); sessions.push(s); save('bm_pending', pending); save('bm_sessions', sessions);
+  if (cfg) sync.status = 'pending';
+  syncNow();
+  var t = Date.now(); st = { phase: 'break', cat: st.cat, preset: st.preset, endAt: t + P.brk * MIN, brkTotal: P.brk * MIN }; persist();
+}
+
+function tick(t) {
+  if (st.phase === 'focus' && t >= st.endAt) { st.phase = 'ask'; st.endedAt = st.endAt; persist(); if (t - st.endAt < 60000) chime(); ui.lastTouch = t; }
+  if (st.phase === 'break' && t >= st.endAt) { var late = t - st.endAt; toIdle(); if (late < 60000) chime(); ui.lastTouch = t; }
+  if ((st.phase === 'focusPaused' || st.phase === 'breakPaused') && isNight(t) && t - st.pausedAt > 30 * 60000) toIdle();
+  if (st.phase === 'idle' && calLive(t)) {
+    var v = calView(t);
+    if (v && v.grp[0].category) {
+      var key = v.grp[0].s + '|' + v.grp[0].title;
+      if (key !== ui.preKey) { ui.preKey = key; save('bm_prekey', key); st.cat = v.grp[0].category; persist(); }
+    }
+  }
+}
+
+/* ---------- canvas & layout ---------- */
+var cv = document.getElementById('c'), cx = cv.getContext('2d'), base = document.createElement('canvas');
+var DPR = 1, L = { land: true, p: 8, ox: 0, oy: 0 };
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 3);
+  var W = window.innerWidth, H = window.innerHeight, sa = document.getElementById('sa').getBoundingClientRect();
+  var land = W >= H;
+  G.w = land ? 96 : 48; G.h = land ? 40 : 88;
+  var aw = Math.max(50, sa.width - 6), ah = Math.max(50, sa.height - 6);
+  var p = Math.min(aw / (G.w + 0.5), ah / (G.h + 0.5));   /* +0.5: room for the anti-burn-in shift */
+  L = { land: land, p: p, ox: sa.left + (sa.width - (G.w + 0.5) * p) / 2, oy: sa.top + (sa.height - (G.h + 0.5) * p) / 2 };
+  cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR); cv.style.width = W + 'px'; cv.style.height = H + 'px';
+  base.width = cv.width; base.height = cv.height;
+  var b = base.getContext('2d'); b.setTransform(DPR, 0, 0, DPR, 0, 0); b.fillStyle = OFFDOT;
+  var r = p * 0.36;
+  for (var y = 0; y < G.h; y++) for (var x = 0; x < G.w; x++) { b.beginPath(); b.arc(L.ox + (x + 0.5) * p, L.oy + (y + 0.5) * p, r, 0, 6.2832); b.fill(); }
+  grid = new Array(G.w * G.h);
+}
+var SHIFTS = [[0, 0], [0.5, 0], [0.5, 0.5], [0, 0.5]];
+function paint(t, black, bright) {
+  cx.setTransform(1, 0, 0, 1, 0, 0); cx.fillStyle = '#000'; cx.fillRect(0, 0, cv.width, cv.height);
+  if (black) return;
+  var s = SHIFTS[Math.floor(t / 240000) % 4], sx = s[0] * L.p, sy = s[1] * L.p;
+  cx.drawImage(base, Math.round(sx * DPR), Math.round(sy * DPR));
+  cx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  var r = L.p * 0.36;
+  for (var y = 0; y < G.h; y++) for (var x = 0; x < G.w; x++) {
+    var c = grid[y * G.w + x]; if (!c) continue;
+    var X = L.ox + sx + (x + 0.5) * L.p, Y = L.oy + sy + (y + 0.5) * L.p;
+    cx.fillStyle = c;
+    cx.globalAlpha = 0.16 * bright; cx.beginPath(); cx.arc(X, Y, r * 1.8, 0, 6.2832); cx.fill();
+    cx.globalAlpha = bright; cx.beginPath(); cx.arc(X, Y, r, 0, 6.2832); cx.fill();
+  }
+  cx.globalAlpha = 1;
+}
+
+/* ---------- UI pieces ---------- */
+function hit(x0, y0, x1, y1, act) { ui.hits.push({ x0: x0, y0: y0, x1: x1, y1: y1, act: act }); }
+function button(x0, y0, x1, y1, label, color, act) {
+  hline(x0, x1, y0, color); hline(x0, x1, y1, color); vline(x0, y0, y1, color); vline(x1, y0, y1, color);
+  textC(label, x0, x1, y0 + Math.floor((y1 - y0 - 4) / 2), color);
+  hit(x0, y0, x1, y1, act);
+}
+function progress(x0, x1, y, f, c) {
+  var n = x1 - x0 + 1, k = Math.round(n * Math.max(0, Math.min(1, f)));
+  for (var i = 0; i < n; i++) { px(x0 + i, y, i < k ? c : DIM2); px(x0 + i, y + 1, i < k ? c : DIM2); }
+}
+function credits(x, y, t) {
+  var a = dayAgg(ymd(new Date(t)));
+  x = text('W' + fmtC(a.WORK), x, y, COL.WORK) + 3;
+  x = text('S' + fmtC(a.STUDY), x, y, COL.STUDY) + 3;
+  text('O' + fmtC(a.OTHER), x, y, COL.OTHER);
+}
+var HICON = ['....#', '..#.#', '..#.#', '#.#.#', '#.#.#'];
+function histIcon(x, y) {
+  bitmap(HICON, x, y, { '#': DIM });
+  hit(x - 3, y - 3, x + 7, y + 7, function () { ui.screen = 'history'; ui.histPage = 0; });
+  var dc = sync.status === 'off' ? RED : (sync.status === 'err' || pending.length) ? AMBER : null;
+  if (dc) px(x + 6, y + 4, dc);
+}
+function calPanel(x0, x1, yL, yT, yK, t) {
+  if (!cfg) { text('NO LINK', x0, yL, DIM); return; }
+  if (!calLive(t)) { text('OFFLINE', x0, yL, AMBER); return; }
+  var v = calView(t);
+  if (!v) { text('FREE', x0, yL, WHITE); return; }
+  var i = Math.floor(t / 4000) % v.grp.length, ev = v.grp[i], c = ev.category ? COL[ev.category] : WHITE;
+  text(v.now ? 'NOW' : 'NEXT', x0, yL, DIM);
+  if (v.grp.length > 1) textR((i + 1) + '/' + v.grp.length, x1, yL, DIM);
+  if (v.now) text(hm(ev.e), text('TO', x0, yT, DIM) + 2, yT, c); else text(hm(ev.s), x0, yT, c);
+  var w = textW(ev.title), avail = x1 - x0 + 1;
+  if (w <= avail) { text(ev.title, x0, yK, c); return; }
+  var key = ev.s + ev.title; if (ui.tk !== key) { ui.tk = key; ui.tks = t; }
+  var span = w + 10, off = Math.max(0, Math.floor((t - ui.tks) / 90) - 12) % span;
+  text(ev.title, x0 - off, yK, c, 1, [x0, x1]); text(ev.title, x0 - off + span, yK, c, 1, [x0, x1]);
+}
+
+/* timer block: returns nothing; handles idle/focus/break/paused/ask in a box */
+function timerBlock(t, o) {
+  var P = preset(), c = COL[st.cat], frame = Math.floor(t / 600) % 2, ph = st.phase;
+  if (ph === 'ask') {
+    text('DONE', o.x0, o.yH, c); textR('+' + fmtC(P.credit), o.x1, o.yH, c);
+    button(o.bx0, o.b1[0], o.bx1, o.b1[1], 'COUNT IT', c, countIt);
+    button(o.bx0, o.b2[0], o.bx1, o.b2[1], "DON'T COUNT", DIM, toIdle);
+    return;
+  }
+  if (ph === 'focusPaused' || ph === 'breakPaused') {
+    var brk = ph === 'breakPaused';
+    text('PAUSED', o.x0, o.yH, WHITE); textR(mmss(st.remaining), o.x1, o.yH, brk ? WHITE : c);
+    button(o.bx0, o.b1[0], o.bx1, o.b1[1], 'RESUME', brk ? WHITE : c, resume);
+    button(o.bx0, o.b2[0], o.bx1, o.b2[1], brk ? 'END BREAK' : 'END', DIM, toIdle);
+    return;
+  }
+  var rem, total, label, lc, dc, spr;
+  if (ph === 'break') { total = st.brkTotal || P.brk * MIN; rem = st.endAt - t; label = 'BREAK'; lc = WHITE; dc = WHITE; spr = 'BREAK'; }
+  else if (ph === 'focus') { total = P.focus * MIN; rem = st.endAt - t; label = st.cat; lc = c; dc = c; spr = st.cat; }
+  else { total = P.focus * MIN; rem = total; label = st.cat; lc = c; dc = c; spr = st.cat; frame = 0; }
+  text(label, o.x0, o.yH, lc); textR(P.label, o.x1, o.yH, DIM);
+  var digits = mmss(rem);
+  if (o.center) textC(digits, o.x0, o.x1, o.yD, dc, o.k); else text(digits, o.x0, o.yD, dc, o.k);
+  drawSprite(spr, o.sx, o.sy, ph === 'break' ? c : c, frame);
+  progress(o.x0, o.x1, o.yP, ph === 'idle' ? 0 : 1 - rem / total, ph === 'break' ? WHITE : c);
+}
+
+/* ---------- screens ---------- */
+function renderSplash(t) {
+  var blink = Math.floor(t / 700) % 2 ? WHITE : DIM, active = st.phase !== 'idle';
+  var msg = active ? 'TAP TO RESUME' : 'TAP TO START', foot = cfg ? deviceName().toUpperCase() + ' · V' + VERSION : 'SYNC OFF · V' + VERSION;
+  if (L.land) {
+    textC('BUSY MARTIN', 0, 95, 7, WHITE, 2);
+    textC(msg, 0, 95, 24, blink);
+    textC(foot, 0, 95, 33, cfg ? DIM : RED);
+  } else {
+    textC('BUSY', 0, 47, 22, WHITE, 2, 1); textC('MARTIN', 0, 47, 36, WHITE, 2, 1);
+    textC('TAP', 0, 47, 54, blink); textC(active ? 'TO RESUME' : 'TO START', 0, 47, 61, blink);
+    textC(cfg ? deviceName().toUpperCase() : 'SYNC OFF', 0, 47, 72, cfg ? DIM : RED); textC('V' + VERSION, 0, 47, 79, DIM2);
+  }
+}
+function renderMain(t) {
+  if (L.land) {
+    timerBlock(t, { x0: 2, x1: 60, yH: 2, yD: 9, k: 3, sx: 54, sy: 12, yP: 27, bx0: 2, bx1: 60, b1: [9, 19], b2: [21, 31] });
+    credits(2, 33, t); histIcon(55, 33);
+    vline(64, 2, 37, DIM2);
+    text(hm(t), 68, 2, WHITE); drawWeather(68, 9, t);
+    hline(67, 95, 16, DIM2);
+    calPanel(68, 95, 20, 26, 32, t);
+  } else {
+    timerBlock(t, { x0: 2, x1: 45, yH: 2, yD: 9, k: 2, center: true, sx: 20, sy: 21, yP: 31, bx0: 0, bx1: 47, b1: [9, 19], b2: [21, 31] });
+    credits(2, 36, t);
+    hline(2, 45, 43, DIM2);
+    text(hm(t), 2, 47, WHITE); drawWeather(24, 47, t);
+    hline(2, 45, 55, DIM2);
+    calPanel(2, 45, 59, 66, 73, t);
+    histIcon(41, 81);
+  }
+}
+function bars(keysOrPrefix, x0, y0, y1, bw, gap, todayKey) {
+  var days = keysOrPrefix, data = days.map(dayAgg), max = Math.max(1, Math.max.apply(null, data.map(function (a) { return a.total; })));
+  var H = y1 - y0 + 1;
+  days.forEach(function (k, i) {
+    var a = data[i], x = x0 + i * (bw + gap), y = y1, acc = 0;
+    for (var q = 0; q < bw; q++) px(x + q, y1 + 1, k === todayKey ? WHITE : DIM2);
+    CATS.forEach(function (cat) {
+      var top = Math.round((acc + a[cat]) / max * H), bot = Math.round(acc / max * H); acc += a[cat];
+      for (var h = bot; h < top; h++) for (var q = 0; q < bw; q++) px(x + q, y1 - h, COL[cat]);
+    });
+  });
+}
+function statusLine(x, y) {
+  var s = sync.status === 'off' ? ['SYNC OFF', RED] : sync.status === 'err' ? ['OFFLINE', AMBER] : pending.length ? [pending.length + ' WAITING', AMBER] : ['SYNC OK', DIM];
+  text(s[0], x, y, s[1]);
+}
+function renderHistory(t) {
+  var today = ymd(new Date(t)), W = G.w;
+  text('X', W - 4, 1, WHITE); hit(W - 12, 0, W - 1, 9, function () { ui.screen = 'main'; });
+  if (ui.histPage === 0) {
+    var wk = weekKeys(0), a = agg(function (d) { return wk.indexOf(d) >= 0; });
+    var lk = weekKeys(1), b = agg(function (d) { return lk.indexOf(d) >= 0; });
+    var letters = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
+    if (L.land) {
+      bars(wk, 2, 2, 30, 5, 1, today);
+      wk.forEach(function (k, i) { textC(letters[i], 2 + i * 6, 6 + i * 6, 33, k === today ? WHITE : DIM); });
+      text('THIS WEEK', 50, 1, WHITE);
+      text(fmtH(a.min), text(fmtC(a.total), 50, 8, WHITE) + 4, 8, DIM);
+      var x = text('W' + fmtC(a.WORK), 50, 15, COL.WORK) + 3; x = text('S' + fmtC(a.STUDY), x, 15, COL.STUDY) + 3; text('O' + fmtC(a.OTHER), x, 15, COL.OTHER);
+      text('LAST WEEK', 50, 23, DIM);
+      text(fmtH(b.min), text(fmtC(b.total), 50, 29, DIM) + 4, 29, DIM);
+      statusLine(50, 35); textR('V' + VERSION, 95, 35, DIM2);
+      px(20, 39, WHITE); px(23, 39, DIM);
+    } else {
+      bars(wk, 3, 12, 34, 5, 1, today);
+      text('THIS WEEK', 2, 2, WHITE);
+      wk.forEach(function (k, i) { textC(letters[i], 3 + i * 6, 7 + i * 6, 37, k === today ? WHITE : DIM); });
+      text(fmtH(a.min), text(fmtC(a.total), 2, 46, WHITE) + 4, 46, DIM);
+      var x2 = text('W' + fmtC(a.WORK), 2, 53, COL.WORK) + 3; x2 = text('S' + fmtC(a.STUDY), x2, 53, COL.STUDY) + 3; text('O' + fmtC(a.OTHER), x2, 53, COL.OTHER);
+      text('LAST WEEK', 2, 62, DIM);
+      text(fmtH(b.min), text(fmtC(b.total), 2, 68, DIM) + 4, 68, DIM);
+      statusLine(2, 78); text('V' + VERSION, 2, 84, DIM2);
+      px(22, 42, WHITE); px(25, 42, DIM);
+    }
+  } else {
+    var m = monthInfo(0), pm = monthInfo(1);
+    var keys = []; for (var d = 1; d <= m.days; d++) keys.push(m.prefix + '-' + p2(d));
+    var ma = agg(function (k) { return k.indexOf(m.prefix) === 0; }), pa = agg(function (k) { return k.indexOf(pm.prefix) === 0; });
+    if (L.land) {
+      bars(keys, 2, 2, 30, 1, 1, today);
+      text('1', 2, 33, DIM); text('15', 30, 33, DIM); textR(String(m.days), 2 + (m.days - 1) * 2, 33, DIM);
+      text(m.name, 67, 1, WHITE);
+      text(fmtC(ma.total), 67, 8, WHITE); text(fmtH(ma.min), 67, 14, DIM);
+      text(pm.name, 67, 23, DIM); text(fmtC(pa.total) + ' ' + fmtH(pa.min), 67, 29, DIM);
+      statusLine(67, 35);
+      px(20, 39, DIM); px(23, 39, WHITE);
+    } else {
+      bars(keys, 2, 12, 34, 1, 0, today);
+      text(m.name, 2, 2, WHITE);
+      text('1', 2, 37, DIM); textR(String(m.days), 2 + m.days - 1, 37, DIM);
+      text(fmtH(ma.min), text(fmtC(ma.total), 2, 46, WHITE) + 4, 46, DIM);
+      var x3 = text('W' + fmtC(ma.WORK), 2, 53, COL.WORK) + 3; x3 = text('S' + fmtC(ma.STUDY), x3, 53, COL.STUDY) + 3; text('O' + fmtC(ma.OTHER), x3, 53, COL.OTHER);
+      text(pm.name, 2, 62, DIM); text(fmtC(pa.total) + ' ' + fmtH(pa.min), 2, 68, DIM);
+      statusLine(2, 78); text('V' + VERSION, 2, 84, DIM2);
+      px(22, 42, DIM); px(25, 42, WHITE);
+    }
+  }
+}
+
+/* ---------- main loop ---------- */
+function blackout(t) { return ui.screen === 'main' && st.phase === 'idle' && isNight(t) && t > ui.wakeUntil; }
+function frameLoop() {
+  var t = Date.now();
+  tick(t);
+  grid.fill(null); ui.hits = [];
+  var black = blackout(t);
+  if (!black) { if (ui.screen === 'splash') renderSplash(t); else if (ui.screen === 'history') renderHistory(t); else renderMain(t); }
+  var idleish = st.phase === 'idle' || st.phase === 'ask';
+  var bright = isNight(t) ? 0.6 : (idleish && t - ui.lastTouch > 20 * 60000 ? 0.5 : 1);
+  paint(t, black, bright);
+}
+
+/* ---------- input ---------- */
+var touch = null;
+function toGrid(e) { var s = SHIFTS[Math.floor(Date.now() / 240000) % 4]; return { x: (e.clientX - L.ox) / L.p - s[0], y: (e.clientY - L.oy) / L.p - s[1] }; }
+function onTap(e) {
+  var t = Date.now();
+  unlockAudio(); requestWake(); ui.lastTouch = t;
+  if (ui.screen === 'splash') { ui.screen = 'main'; return; }
+  if (blackout(t)) { ui.wakeUntil = t + 120000; return; }
+  var g = toGrid(e);
+  for (var i = 0; i < ui.hits.length; i++) { var h = ui.hits[i]; if (g.x >= h.x0 && g.x <= h.x1 + 1 && g.y >= h.y0 && g.y <= h.y1 + 1) { h.act(); return; } }
+  if (ui.screen !== 'main') return;
+  if (st.phase === 'idle') startFocus();
+  else if (st.phase === 'focus' || st.phase === 'break') pause();
+}
+function onSwipe(dir) {
+  ui.lastTouch = Date.now();
+  if (ui.screen === 'history') { if (dir === 'left' || dir === 'right') ui.histPage = 1 - ui.histPage; return; }
+  if (ui.screen !== 'main' || st.phase !== 'idle') return;
+  if (dir === 'left' || dir === 'right') st.preset = 1 - st.preset;
+  else { var i = CATS.indexOf(st.cat); st.cat = CATS[(i + (dir === 'up' ? 1 : CATS.length - 1)) % CATS.length]; }
+  persist();
+}
+cv.addEventListener('pointerdown', function (e) { touch = { x: e.clientX, y: e.clientY }; e.preventDefault(); });
+cv.addEventListener('pointerup', function (e) {
+  if (!touch) return;
+  var dx = e.clientX - touch.x, dy = e.clientY - touch.y, dist = Math.sqrt(dx * dx + dy * dy); touch = null;
+  if (dist < 20) onTap(e);
+  else if (dist > 45) onSwipe(Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up'));
+});
+cv.addEventListener('pointercancel', function () { touch = null; });
+document.addEventListener('touchmove', function (e) { e.preventDefault(); }, { passive: false });
+document.addEventListener('gesturestart', function (e) { e.preventDefault(); });
+document.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+
+document.addEventListener('visibilitychange', function () {
+  if (document.visibilityState === 'visible') { requestWake(); syncNow(); fetchCal(); if (!wx || Date.now() - wx.at > 30 * 60000) fetchWx(); }
+});
+window.addEventListener('online', function () { syncNow(); fetchCal(); fetchWx(); });
+window.addEventListener('resize', resize);
+window.addEventListener('orientationchange', function () { setTimeout(resize, 200); });
+
+/* ---------- start ---------- */
+resize();
+setInterval(frameLoop, 100);
+fetchWx(); setInterval(fetchWx, 30 * 60000);
+fetchCal(); setInterval(fetchCal, 5 * 60000);
+syncNow(); setInterval(syncNow, 10 * 60000);
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(function () {});
+</script>
+</body>
+</html>
